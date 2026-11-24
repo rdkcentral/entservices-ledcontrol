@@ -36,6 +36,7 @@ namespace WPEFramework
         LEDControlImplementation::LEDControlImplementation()
         : m_isPlatInitialized(false)
         , m_SupportedLEDStates((unsigned int)dsFPD_LED_DEVICE_NONE)
+        , m_SupportedLEDStatesValid(false)
         {
             LOGINFO("LEDControlImplementation Constructor called\n");
             if (!m_isPlatInitialized) {
@@ -46,28 +47,12 @@ namespace WPEFramework
                         LOGERR("dsFPInit failed: %d\n", err);
                     } else {
                         m_isPlatInitialized = true;
-                        // Start a worker JOB to update the m_SupportedLEDStates using WPEFramework's worker pool
-                        class UpdateSupportedLEDStatesJob : public Core::IDispatch {
-                        public:
-                            UpdateSupportedLEDStatesJob(LEDControlImplementation* parent) : _parent(parent) {}
-                            void Dispatch() override {
-                                try {
-                                    unsigned int supported = (unsigned int)dsFPD_LED_DEVICE_NONE;
-                                    dsError_t err = dsFPGetSupportedLEDStates(&supported);
-                                    if (err == dsERR_NONE) {
-                                        _parent->m_SupportedLEDStates = supported;
-                                        LOGINFO("Worker m_SupportedLEDStates updated: 0x%X\n", supported);
-                                    } else {
-                                        LOGERR("Worker dsFPGetSupportedLEDStates failed: %d\n", err);
-                                    }
-                                } catch (...) {
-                                    LOGERR("Worker got exception updating m_SupportedLEDStates\n");
-                                }
-                            }
-                        private:
-                            LEDControlImplementation* _parent;
-                        };
-                        Core::IWorkerPool::Instance().Submit(Core::ProxyType<Core::IDispatch>(Core::ProxyType<UpdateSupportedLEDStatesJob>::Create(this)));
+                        // Prefetch synchronously so no work outlives the object. On failure the cache stays
+                        // invalid and is queried again on demand.
+                        Core::SafeSyncType<Core::CriticalSection> lock(_adminLock);
+                        if (RefreshSupportedLEDStates() != Core::ERROR_NONE) {
+                            LOGWARN("Failed to prefetch supported LED states, will retry on demand\n");
+                        }
                     }
                 } catch (...) {
                     LOGERR("Exception caught during dsFPInit");
@@ -193,6 +178,25 @@ namespace WPEFramework
             }
         }
 
+        Core::hresult LEDControlImplementation::RefreshSupportedLEDStates()
+        {
+            unsigned int supported = (unsigned int)dsFPD_LED_DEVICE_NONE;
+            try {
+                dsError_t err = dsFPGetSupportedLEDStates(&supported);
+                if (dsERR_NONE != err) {
+                    LOGERR("dsFPGetSupportedLEDStates error %d\n", err);
+                    return getCoreErrorFromDSError(err);
+                }
+            } catch (...) {
+                LOGERR("Exception in dsFPGetSupportedLEDStates.\n");
+                return Core::ERROR_GENERAL;
+            }
+            m_SupportedLEDStates = supported;
+            m_SupportedLEDStatesValid = true;
+            LOGINFO("m_SupportedLEDStates updated: 0x%X\n", supported);
+            return Core::ERROR_NONE;
+        }
+
         /************************ Plugin Methods ************************/
 
         Core::hresult LEDControlImplementation::GetSupportedLEDStates(IStringIterator*& supportedLEDStates, bool& success)
@@ -206,19 +210,11 @@ namespace WPEFramework
             unsigned int halSupportedLEDStates = (unsigned int)dsFPD_LED_DEVICE_MAX;
             {
                 Core::SafeSyncType<Core::CriticalSection> lock(_adminLock);
-                try {
-                    dsError_t err = dsFPGetSupportedLEDStates(&halSupportedLEDStates);
-                    if (dsERR_NONE != err) {
-                        LOGERR("dsFPGetSupportedLEDStates error %d\n", err);
-                        return getCoreErrorFromDSError(err);
-                    } else {
-                        // Refresh the cached supported LED states
-                        m_SupportedLEDStates = halSupportedLEDStates;
-                    }
-                } catch (...) {
-                    LOGERR("Exception in dsFPGetSupportedLEDStates.\n");
-                    return Core::ERROR_GENERAL;
+                Core::hresult rc = RefreshSupportedLEDStates();
+                if (Core::ERROR_NONE != rc) {
+                    return rc;
                 }
+                halSupportedLEDStates = m_SupportedLEDStates;
             }
             std::list<std::string> stateNames;
             using State = WPEFramework::Exchange::ILEDControl::LEDControlState;
@@ -297,16 +293,26 @@ namespace WPEFramework
                 LOGERR("Invalid dsFPDLedState_t value: %s\n", e.what());
                 return Core::ERROR_BAD_REQUEST;
             }
-            // return error if requested state is unsupported
-            if (!(m_SupportedLEDStates & (1 << static_cast<int>(dsLEDState)))) {
-                LOGERR("Requested LED state 0x%X(dsLEDState 0x%x) is unsupported, supported states: 0x%X\n",
-                        (1 << static_cast<int>(state)), static_cast<int>(dsLEDState), m_SupportedLEDStates);
-                return Core::ERROR_NOT_SUPPORTED;
-            }
-
             dsError_t err = dsERR_NONE;
             {
                 Core::SafeSyncType<Core::CriticalSection> lock(_adminLock);
+
+                // Capabilities not known yet (e.g. the prefetch failed): query them now instead of rejecting the request.
+                if (!m_SupportedLEDStatesValid) {
+                    Core::hresult rc = RefreshSupportedLEDStates();
+                    if (Core::ERROR_NONE != rc) {
+                        LOGERR("Unable to determine supported LED states, cannot set LED state\n");
+                        return rc;
+                    }
+                }
+
+                // return error if requested state is unsupported
+                if (!(m_SupportedLEDStates & (1 << static_cast<int>(dsLEDState)))) {
+                    LOGERR("Requested LED state 0x%X(dsLEDState 0x%x) is unsupported, supported states: 0x%X\n",
+                            (1 << static_cast<int>(state)), static_cast<int>(dsLEDState), m_SupportedLEDStates);
+                    return Core::ERROR_NOT_SUPPORTED;
+                }
+
                 try {
                     err = dsFPSetLEDState(dsLEDState);
                 } catch (...) {

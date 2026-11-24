@@ -58,7 +58,12 @@ namespace WPEFramework
             private:
                 mutable Core::CriticalSection _adminLock;
                 bool m_isPlatInitialized;
+                // m_SupportedLEDStates and m_SupportedLEDStatesValid must only be accessed with _adminLock held.
                 unsigned int m_SupportedLEDStates;
+                bool m_SupportedLEDStatesValid;
+
+                // Query the HAL and refresh the supported LED states cache. Caller must hold _adminLock.
+                Core::hresult RefreshSupportedLEDStates();
 
                 // New method used by GetLEDState but not exposed in the interface.
                 Core::hresult GetLEDState(LEDControlState& ledState);
