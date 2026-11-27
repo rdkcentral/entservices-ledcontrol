@@ -67,6 +67,12 @@ SUITES = {
             "TCID12_Set_LED_State_MW_Reflect",
             "TCID13_Supported_States_Validation",
             "TCID14_Full_Device_Lifecycle",
+            "TCID15_Reject_NONE_State",
+            "TCID16_Reject_Invalid_States",
+            "TCID17_Reject_AIDL_Aliases",
+            "TCID19_Filter_Unsupported_States",
+            "TCID20_Inactive_Plugin_APIs",
+            "TCID21_Indicator_Backend_Unavailable",
         ],
     },
 }

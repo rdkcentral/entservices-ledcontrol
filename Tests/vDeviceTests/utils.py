@@ -71,6 +71,17 @@ PLUGIN_INIT_WAIT = float(
     )
 )
 SKIPPED = "SKIPPED"
+LEDCONTROL_CALLSIGN = "org.rdk.LEDControl"
+LEDCONTROL_WRITABLE_STATES = {
+    "ACTIVE",
+    "STANDBY",
+    "WPS_CONNECTING",
+    "WPS_CONNECTED",
+    "WPS_ERROR",
+    "FACTORY_RESET",
+    "USB_UPGRADE",
+    "DOWNLOAD_ERROR",
+}
 
 
 # ---------- ANSI COLOR CONSTANTS ----------
@@ -137,6 +148,62 @@ def send_jsonrpc_command(method, params=None, request_id=1, timeout=5):
         return json.loads(body)
     except Exception:
         return None
+
+
+def get_led_state():
+    response = send_jsonrpc_command(f"{LEDCONTROL_CALLSIGN}.getLEDState")
+    if not isinstance(response, dict) or "error" in response:
+        return None
+    result = response.get("result")
+    if not isinstance(result, dict):
+        return None
+    state = result.get("state")
+    return state if isinstance(state, str) else None
+
+
+def set_led_state(state):
+    return send_jsonrpc_command(
+        f"{LEDCONTROL_CALLSIGN}.setLEDState",
+        params={"state": state},
+    )
+
+
+def jsonrpc_has_error(response):
+    return (
+        isinstance(response, dict)
+        and isinstance(response.get("error"), dict)
+    )
+
+
+def exercise_rejected_led_states(cases):
+    baseline = get_led_state()
+    if baseline is None:
+        return ["unable to read baseline LED state"]
+
+    failures = []
+    try:
+        for label, state in cases:
+            log_info(f"Submitting {label}: state={state!r}")
+            response = set_led_state(state)
+            log_warning(f"Response: {response}")
+            if not jsonrpc_has_error(response):
+                failures.append(f"{label} was not rejected")
+
+            current = get_led_state()
+            if current != baseline:
+                failures.append(
+                    f"{label} changed state from {baseline} to {current}"
+                )
+    finally:
+        current = get_led_state()
+        if (
+            current != baseline
+            and baseline in LEDCONTROL_WRITABLE_STATES
+        ):
+            set_led_state(baseline)
+            time.sleep(1)
+
+    return failures
 
 
 def activate_plugin(callsign, timeout_seconds=40):
