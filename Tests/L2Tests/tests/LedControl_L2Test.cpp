@@ -1034,3 +1034,52 @@ TEST_F(LEDControl_L2test, dsFPSetLEDState_RaiseException)
     EXPECT_EQ(status, Core::ERROR_GENERAL);
     EXPECT_FALSE(success);
 }
+
+TEST_F(LEDControl_L2test, SetLEDState_RetriesFailedCapabilityPrefetch)
+{
+    m_LEDplugin->Release();
+    m_LEDplugin = nullptr;
+    m_controller_LED->Release();
+    m_controller_LED = nullptr;
+    ASSERT_EQ(Core::ERROR_NONE, DeactivateService("org.rdk.LEDControl"));
+
+    EXPECT_CALL(*p_dsFPDHalMock, dsFPGetSupportedLEDStates(::testing::_))
+        .Times(2)
+        .WillOnce(::testing::Return(dsERR_GENERAL))
+        .WillOnce(::testing::DoAll(
+            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_ACTIVE),
+            ::testing::Return(dsERR_NONE)));
+    EXPECT_CALL(*p_dsFPDHalMock, dsFPSetLEDState(dsFPD_LED_DEVICE_ACTIVE))
+        .WillOnce(::testing::Return(dsERR_NONE));
+
+    ASSERT_EQ(Core::ERROR_NONE, ActivateService("org.rdk.LEDControl"));
+    ASSERT_EQ(Core::ERROR_NONE, CreateDeviceLEDControlInterfaceObject());
+
+    bool success = false;
+    const Exchange::ILEDControl::LEDControlState state = Exchange::ILEDControl::LEDSTATE_ACTIVE;
+    EXPECT_EQ(Core::ERROR_NONE, m_LEDplugin->SetLEDState(state, success));
+    EXPECT_TRUE(success);
+}
+
+TEST_F(LEDControl_L2test, SetLEDState_PropagatesCapabilityRetryFailure)
+{
+    m_LEDplugin->Release();
+    m_LEDplugin = nullptr;
+    m_controller_LED->Release();
+    m_controller_LED = nullptr;
+    ASSERT_EQ(Core::ERROR_NONE, DeactivateService("org.rdk.LEDControl"));
+
+    EXPECT_CALL(*p_dsFPDHalMock, dsFPGetSupportedLEDStates(::testing::_))
+        .Times(2)
+        .WillRepeatedly(::testing::Return(dsERR_GENERAL));
+    EXPECT_CALL(*p_dsFPDHalMock, dsFPSetLEDState(::testing::_))
+        .Times(0);
+
+    ASSERT_EQ(Core::ERROR_NONE, ActivateService("org.rdk.LEDControl"));
+    ASSERT_EQ(Core::ERROR_NONE, CreateDeviceLEDControlInterfaceObject());
+
+    bool success = false;
+    const Exchange::ILEDControl::LEDControlState state = Exchange::ILEDControl::LEDSTATE_ACTIVE;
+    EXPECT_NE(Core::ERROR_NONE, m_LEDplugin->SetLEDState(state, success));
+    EXPECT_FALSE(success);
+}
