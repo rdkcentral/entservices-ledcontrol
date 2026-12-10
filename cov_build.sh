@@ -32,6 +32,7 @@ cmake -G Ninja -S "$GITHUB_WORKSPACE" -B build/entservices-ledcontrol \
 -I ${GITHUB_WORKSPACE}/entservices-testframework/Tests/mocks \
 -I ${GITHUB_WORKSPACE}/entservices-testframework/Tests/mocks/thunder \
 -I ${GITHUB_WORKSPACE}/entservices-testframework/Tests/mocks/devicesettings \
+-I ${GITHUB_WORKSPACE}/../entservices-helpers/helpers \
 -I /usr/include/libdrm \
 -include ${GITHUB_WORKSPACE}/entservices-testframework/Tests/mocks/devicesettings.h \
 -include ${GITHUB_WORKSPACE}/entservices-testframework/Tests/mocks/dsFPD.h \
@@ -46,7 +47,7 @@ cmake -G Ninja -S "$GITHUB_WORKSPACE" -B build/entservices-ledcontrol \
 -Wall -Werror -Wno-error=format \
 -Wl,-wrap,system -Wl,-wrap,popen -Wl,-wrap,syslog \
 -DENABLE_TELEMETRY_LOGGING -DENABLE_SET_WAKEUP_SRC_CONFIG \
--DUSE_DRM_SCREENCAPTURE -DUSE_IARMBUS -DHAS_API_SYSTEM -DHAS_RBUS -DDISABLE_SECURITY_TOKEN -DUSE_THUNDER_R4=ON -DTHUNDER_VERSION=4 -DTHUNDER_VERSION_MAJOR=4 -DTHUNDER_VERSION_MINOR=4" \
+-DUSE_DRM_SCREENCAPTURE -DUSE_IARMBUS -DHAS_API_SYSTEM -DHAS_RBUS -DDISABLE_SECURITY_TOKEN -DTHUNDER_VERSION=4 -DTHUNDER_VERSION_MAJOR=4 -DTHUNDER_VERSION_MINOR=4" \
 
 cmake --build build/entservices-ledcontrol --target install
 echo "======================================================================================"
