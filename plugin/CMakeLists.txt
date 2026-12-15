@@ -26,6 +26,10 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 find_package(${NAMESPACE}Plugins REQUIRED)
 find_package(${NAMESPACE}Definitions REQUIRED)
 find_package(CompileSettingsDebug CONFIG REQUIRED)
+find_package(${NAMESPACE}Helpers CONFIG QUIET)
+if (NOT TARGET ${NAMESPACE}::${NAMESPACE}Helpers)
+    find_package(${NAMESPACE}Helpers REQUIRED)
+endif()
 
 add_library(${MODULE_NAME} SHARED
         LEDControl.cpp
@@ -35,10 +39,9 @@ set_target_properties(${MODULE_NAME} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED YES)
 
-target_include_directories(${MODULE_NAME} PRIVATE ../helpers)
-
 target_link_libraries(${MODULE_NAME}
     PRIVATE
+        ${NAMESPACE}::${NAMESPACE}Helpers
         CompileSettingsDebug::CompileSettingsDebug
         ${NAMESPACE}Plugins::${NAMESPACE}Plugins
         ${NAMESPACE}Definitions::${NAMESPACE}Definitions)
@@ -77,7 +80,7 @@ else()
 endif()
 
 
-target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ../helpers)
+target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${NAMESPACE}::${NAMESPACE}Helpers)
 target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE indicator-cpp)
 target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${NAMESPACE}Plugins::${NAMESPACE}Plugins -lpthread)
 
