@@ -158,7 +158,7 @@ public:
 class IServiceManager {
 public:
     virtual ~IServiceManager() = default;
-    virtual sp<IBinder> getService(const String16&) { return sp<IBinder>(nullptr); }
+    virtual sp<IBinder> getService(const String16&) { return sp<IBinder>(new IBinder()); }
     virtual Vector<String16> listServices() { return {}; }
 };
 
@@ -285,6 +285,11 @@ cat <<'EOF' > "${HEADER_ROOT}/com/rdk/hal/indicator/IIndicator.h"
 #include "binder/Status.h"
 #include "com/rdk/hal/indicator/Capabilities.h"
 
+#ifdef RDK_SERVICE_L2_TEST
+#include "dsFPD.h"
+#include "dsError.h"
+#endif
+
 namespace com { namespace rdk { namespace hal { namespace indicator {
 class IIndicator : public android::IBinder {
 public:
@@ -294,26 +299,98 @@ public:
 
     virtual android::binder::Status getCapabilities(Capabilities* capabilities)
     {
+#ifdef RDK_SERVICE_L2_TEST
+        try {
+            unsigned int states = 0;
+            if (dsFPGetSupportedLEDStates(&states) != dsERR_NONE) {
+                return android::binder::Status(false);
+            }
+            if (capabilities) {
+                capabilities->supportedStates.clear();
+                if (states & (1 << dsFPD_LED_DEVICE_ACTIVE)) capabilities->supportedStates.emplace_back("ACTIVE");
+                if (states & (1 << dsFPD_LED_DEVICE_STANDBY)) capabilities->supportedStates.emplace_back("STANDBY");
+                if (states & (1 << dsFPD_LED_DEVICE_WPS_CONNECTING)) capabilities->supportedStates.emplace_back("WPS_CONNECTING");
+                if (states & (1 << dsFPD_LED_DEVICE_WPS_CONNECTED)) capabilities->supportedStates.emplace_back("WPS_CONNECTED");
+                if (states & (1 << dsFPD_LED_DEVICE_WPS_ERROR)) capabilities->supportedStates.emplace_back("WPS_ERROR");
+                if (states & (1 << dsFPD_LED_DEVICE_FACTORY_RESET)) capabilities->supportedStates.emplace_back("FULL_SYSTEM_RESET");
+                if (states & (1 << dsFPD_LED_DEVICE_USB_UPGRADE)) capabilities->supportedStates.emplace_back("USB_UPGRADE");
+                if (states & (1 << dsFPD_LED_DEVICE_SOFTWARE_DOWNLOAD_ERROR)) capabilities->supportedStates.emplace_back("SOFTWARE_DOWNLOAD_ERROR");
+            }
+            return android::binder::Status::ok();
+        } catch (...) {
+            return android::binder::Status(false);
+        }
+#else
         if (capabilities) {
             *capabilities = Capabilities();
         }
         return android::binder::Status::ok();
+#endif
     }
 
     virtual android::binder::Status get(android::String16* state)
     {
+#ifdef RDK_SERVICE_L2_TEST
+        try {
+            dsFPDLedState_t dsState = dsFPD_LED_DEVICE_MAX;
+            if (dsFPGetLEDState(&dsState) != dsERR_NONE) {
+                return android::binder::Status(false);
+            }
+            if (state) {
+                switch (dsState) {
+                case dsFPD_LED_DEVICE_NONE: *state = android::String16("NONE"); break;
+                case dsFPD_LED_DEVICE_ACTIVE: *state = android::String16("ACTIVE"); break;
+                case dsFPD_LED_DEVICE_STANDBY: *state = android::String16("STANDBY"); break;
+                case dsFPD_LED_DEVICE_WPS_CONNECTING: *state = android::String16("WPS_CONNECTING"); break;
+                case dsFPD_LED_DEVICE_WPS_CONNECTED: *state = android::String16("WPS_CONNECTED"); break;
+                case dsFPD_LED_DEVICE_WPS_ERROR: *state = android::String16("WPS_ERROR"); break;
+                case dsFPD_LED_DEVICE_FACTORY_RESET: *state = android::String16("FULL_SYSTEM_RESET"); break;
+                case dsFPD_LED_DEVICE_USB_UPGRADE: *state = android::String16("USB_UPGRADE"); break;
+                case dsFPD_LED_DEVICE_SOFTWARE_DOWNLOAD_ERROR: *state = android::String16("SOFTWARE_DOWNLOAD_ERROR"); break;
+                default: *state = android::String16("UNKNOWN"); break;
+                }
+            }
+            return android::binder::Status::ok();
+        } catch (...) {
+            return android::binder::Status(false);
+        }
+#else
         if (state) {
             *state = android::String16("ACTIVE");
         }
         return android::binder::Status::ok();
+#endif
     }
 
-    virtual android::binder::Status set(const android::String16&, bool* result)
+    virtual android::binder::Status set(const android::String16& state, bool* result)
     {
+#ifdef RDK_SERVICE_L2_TEST
+        try {
+            dsFPDLedState_t dsState = dsFPD_LED_DEVICE_MAX;
+            if (state == android::String16("ACTIVE")) dsState = dsFPD_LED_DEVICE_ACTIVE;
+            else if (state == android::String16("STANDBY")) dsState = dsFPD_LED_DEVICE_STANDBY;
+            else if (state == android::String16("WPS_CONNECTING")) dsState = dsFPD_LED_DEVICE_WPS_CONNECTING;
+            else if (state == android::String16("WPS_CONNECTED")) dsState = dsFPD_LED_DEVICE_WPS_CONNECTED;
+            else if (state == android::String16("WPS_ERROR")) dsState = dsFPD_LED_DEVICE_WPS_ERROR;
+            else if (state == android::String16("FULL_SYSTEM_RESET")) dsState = dsFPD_LED_DEVICE_FACTORY_RESET;
+            else if (state == android::String16("USB_UPGRADE")) dsState = dsFPD_LED_DEVICE_USB_UPGRADE;
+            else if (state == android::String16("SOFTWARE_DOWNLOAD_ERROR")) dsState = dsFPD_LED_DEVICE_SOFTWARE_DOWNLOAD_ERROR;
+            if (dsState == dsFPD_LED_DEVICE_MAX || dsFPSetLEDState(dsState) != dsERR_NONE) {
+                if (result) *result = false;
+                return android::binder::Status(false);
+            }
+            if (result) *result = true;
+            return android::binder::Status::ok();
+        } catch (...) {
+            if (result) *result = false;
+            return android::binder::Status(false);
+        }
+#else
         if (result) {
             *result = true;
         }
         return android::binder::Status::ok();
+#endif
     }
 };
 }}}}

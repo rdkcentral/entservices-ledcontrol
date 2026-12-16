@@ -122,6 +122,7 @@ namespace WPEFramework
             };
 
             constexpr AidlAliasEntry kAidlAliasMap[] = {
+                { "NONE",        LEDControlState::LEDSTATE_NONE },
                 { "IP_ACQUIRED", LEDControlState::LEDSTATE_ACTIVE },
                 { "OFF",         LEDControlState::LEDSTATE_STANDBY },
                 { "DEEP_SLEEP",  LEDControlState::LEDSTATE_STANDBY },
@@ -247,9 +248,8 @@ namespace WPEFramework
             }
 
             if (!aidlStateToLEDControlState(aidlState, ledState)) {
-                LOGWARN("Unrecognised AIDL state returned by IIndicator::get; defaulting to LEDSTATE_NONE\n");
-                ledState = WPEFramework::Exchange::ILEDControl::LEDSTATE_NONE;
-                return Core::ERROR_NONE;
+                LOGWARN("Unrecognised AIDL state returned by IIndicator::get\n");
+                return Core::ERROR_READ_ERROR;
             }
             return Core::ERROR_NONE;
         }
@@ -269,8 +269,13 @@ namespace WPEFramework
         Core::hresult LEDControlImplementation::SetLEDState(const WPEFramework::Exchange::ILEDControl::LEDControlState& state, bool& success)
         {
             LOGINFO("");
+            success = false;
             if (!m_isPlatInitialized || m_indicator == nullptr) {
                 LOGERR("AIDL indicator not available\n");
+                return Core::ERROR_NOT_SUPPORTED;
+            }
+
+            if (state == WPEFramework::Exchange::ILEDControl::LEDSTATE_NONE) {
                 return Core::ERROR_NOT_SUPPORTED;
             }
 
