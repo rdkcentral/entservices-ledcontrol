@@ -70,14 +70,16 @@ endif (RDK_SERVICES_L2_TEST)
 
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE MODULE_NAME=Plugin_${PLUGIN_NAME})
 
-find_package(Binder QUIET)
-if (Binder_FOUND)
-    target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_INCLUDE_DIRS})
-    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_LIBRARIES})
-elseif(RDK_SERVICES_L1_TEST OR RDK_SERVICE_L2_TEST)
-    message(STATUS "Binder package not found; using AIDL stub headers without linking libbinder/libutils for test builds")
+if(RDK_SERVICES_L1_TEST OR RDK_SERVICE_L2_TEST)
+    message(STATUS "Using AIDL stub headers without linking libbinder/libutils for test builds")
 else()
-    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE libbinder.so libutils.so)
+    find_package(Binder QUIET)
+    if (Binder_FOUND)
+        target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_INCLUDE_DIRS})
+        target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_LIBRARIES})
+    else()
+        target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE libbinder.so libutils.so)
+    endif()
 endif()
 
 find_path(AIDL_INDICATOR_INCLUDE_DIR
