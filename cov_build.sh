@@ -9,10 +9,14 @@ ls -la ${GITHUB_WORKSPACE}
 echo "building entservices-ledcontrol"
 
 cd ${GITHUB_WORKSPACE}
+sh "$GITHUB_WORKSPACE/Tests/generate_aidl_stub_headers.sh" \
+    "$GITHUB_WORKSPACE/entservices-testframework/Tests/headers"
+
 cmake -G Ninja -S "$GITHUB_WORKSPACE" -B build/entservices-ledcontrol \
 -DUSE_THUNDER_R4=ON \
 -DCMAKE_INSTALL_PREFIX="$GITHUB_WORKSPACE/install/usr" \
 -DCMAKE_MODULE_PATH="$GITHUB_WORKSPACE/install/tools/cmake" \
+-DAIDL_INDICATOR_INCLUDE_DIR="$GITHUB_WORKSPACE/entservices-testframework/Tests/headers" \
 -DCMAKE_VERBOSE_MAKEFILE=ON \
 -DCMAKE_DISABLE_FIND_PACKAGE_IARMBus=ON \
 -DCMAKE_DISABLE_FIND_PACKAGE_RFC=ON \
