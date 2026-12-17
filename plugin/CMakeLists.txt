@@ -26,6 +26,10 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 find_package(${NAMESPACE}Plugins REQUIRED)
 find_package(${NAMESPACE}Definitions REQUIRED)
 find_package(CompileSettingsDebug CONFIG REQUIRED)
+find_package(${NAMESPACE}Helpers CONFIG QUIET)
+if (NOT TARGET ${NAMESPACE}::${NAMESPACE}Helpers)
+    find_package(${NAMESPACE}Helpers REQUIRED)
+endif()
 
 add_library(${MODULE_NAME} SHARED
         LEDControl.cpp
@@ -35,10 +39,9 @@ set_target_properties(${MODULE_NAME} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED YES)
 
-target_include_directories(${MODULE_NAME} PRIVATE ../helpers)
-
 target_link_libraries(${MODULE_NAME}
     PRIVATE
+        ${NAMESPACE}::${NAMESPACE}Helpers
         CompileSettingsDebug::CompileSettingsDebug
         ${NAMESPACE}Plugins::${NAMESPACE}Plugins
         ${NAMESPACE}Definitions::${NAMESPACE}Definitions)
@@ -67,18 +70,31 @@ endif (RDK_SERVICES_L2_TEST)
 
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE MODULE_NAME=Plugin_${PLUGIN_NAME})
 
-find_package(Binder QUIET)
-if (Binder_FOUND)
-    target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_INCLUDE_DIRS})
-    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_LIBRARIES})
+if(RDK_SERVICES_L1_TEST OR RDK_SERVICE_L2_TEST)
+    message(STATUS "Using AIDL stub headers without linking libbinder/libutils for test builds")
 else()
-    # Fall back to conventional binder library names when no cmake package is available
-    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE libbinder.so libutils.so)
+    find_package(Binder QUIET)
+    if (Binder_FOUND)
+        target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_INCLUDE_DIRS})
+        target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_LIBRARIES})
+    else()
+        target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE libbinder.so libutils.so)
+    endif()
 endif()
 
+find_path(AIDL_INDICATOR_INCLUDE_DIR
+    NAMES com/rdk/hal/indicator/IIndicatorManager.h
+    HINTS ${CMAKE_INSTALL_PREFIX}/include /usr/include /usr/local/include)
+if (AIDL_INDICATOR_INCLUDE_DIR)
+    target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_INCLUDE_DIR})
+    file(GLOB AIDL_INDICATOR_STUBS
+        "${AIDL_INDICATOR_INCLUDE_DIR}/com/rdk/hal/indicator/*.cpp")
+    target_sources(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_STUBS})
+else()
+    message(FATAL_ERROR "Could not find AIDL Indicator headers - AIDL backend may fail to build")
+endif()
 
-target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ../helpers)
-target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE indicator-cpp)
+target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${NAMESPACE}::${NAMESPACE}Helpers)
 target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${NAMESPACE}Plugins::${NAMESPACE}Plugins -lpthread)
 
 #target_link_libraries(${MODULE_NAME} PRIVATE ${NAMESPACE}Plugins::${NAMESPACE}Plugins)
