@@ -413,11 +413,6 @@ jobs:
           &&
           cmake --install build/entservices-ledcontrol
 
-      - name: Include LEDControl module in test sources
-        run: |
-          sed -i '/^project(TestFramework)$/a add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-include>" "$<$<COMPILE_LANGUAGE:CXX>:$ENV{GITHUB_WORKSPACE}/entservices-ledcontrol/plugin/Module.h>")' \
-            "$GITHUB_WORKSPACE/entservices-testframework/CMakeLists.txt"
-
       - name: Build entservices-testframework
         run: >
           cmake
