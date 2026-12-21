@@ -313,7 +313,7 @@ jobs:
         with:
           repository: rdkcentral/entservices-helpers
           path: entservices-helpers
-          ref: Nairisnotavailable-patch-1
+          ref: develop
 
       - name: Build entservices-helpers
         run: >
