@@ -26,6 +26,7 @@
 
 #include "UtilsLogging.h"
 #include "tracing/Logging.h"
+#include "Module.h"
 
 namespace WPEFramework
 {
