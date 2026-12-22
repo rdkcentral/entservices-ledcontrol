@@ -82,9 +82,30 @@ else()
     endif()
 endif()
 
+set(AIDL_INDICATOR_VERSION "0.2.0.0" CACHE STRING
+    "Version of the AIDL Indicator SDK headers to use")
+
+# The Indicator SDK stages generated headers beneath include/indicator/<version>.
+set(AIDL_INDICATOR_INCLUDE_HINTS
+    "${CMAKE_INSTALL_PREFIX}/include/indicator/${AIDL_INDICATOR_VERSION}"
+    "${CMAKE_INSTALL_PREFIX}/include/rdk-halif-aidl/indicator/${AIDL_INDICATOR_VERSION}/include"
+    "/usr/include/indicator/${AIDL_INDICATOR_VERSION}"
+    "/usr/include/rdk-halif-aidl/indicator/${AIDL_INDICATOR_VERSION}/include"
+    "/usr/local/include/indicator/${AIDL_INDICATOR_VERSION}"
+    "/usr/local/include/rdk-halif-aidl/indicator/${AIDL_INDICATOR_VERSION}/include")
+if (HALIF_INCLUDE_DIR)
+    list(APPEND AIDL_INDICATOR_INCLUDE_HINTS
+        "${HALIF_INCLUDE_DIR}/indicator/${AIDL_INDICATOR_VERSION}/include"
+        "${HALIF_INCLUDE_DIR}/indicator/${AIDL_INDICATOR_VERSION}")
+endif()
+
 find_path(AIDL_INDICATOR_INCLUDE_DIR
     NAMES com/rdk/hal/indicator/IIndicatorManager.h
-    HINTS ${CMAKE_INSTALL_PREFIX}/include /usr/include /usr/local/include)
+    HINTS
+        ${AIDL_INDICATOR_INCLUDE_HINTS}
+        "${CMAKE_INSTALL_PREFIX}/include"
+        /usr/include
+        /usr/local/include)
 if (AIDL_INDICATOR_INCLUDE_DIR)
     target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_INCLUDE_DIR})
     file(GLOB AIDL_INDICATOR_STUBS
