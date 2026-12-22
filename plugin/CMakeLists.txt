@@ -110,7 +110,29 @@ if (AIDL_INDICATOR_INCLUDE_DIR)
     target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_INCLUDE_DIR})
     file(GLOB AIDL_INDICATOR_STUBS
         "${AIDL_INDICATOR_INCLUDE_DIR}/com/rdk/hal/indicator/*.cpp")
-    target_sources(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_STUBS})
+    if (AIDL_INDICATOR_STUBS)
+        target_sources(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_STUBS})
+    elseif (NOT RDK_SERVICES_L1_TEST AND NOT RDK_SERVICE_L2_TEST)
+        set(AIDL_INDICATOR_LIBRARY_HINTS
+            "${CMAKE_INSTALL_PREFIX}/lib/rdk-halif-aidl"
+            /usr/lib/rdk-halif-aidl
+            /usr/local/lib/rdk-halif-aidl)
+        if (HALIF_LIB_DIR)
+            list(APPEND AIDL_INDICATOR_LIBRARY_HINTS "${HALIF_LIB_DIR}")
+        endif()
+        find_library(AIDL_INDICATOR_LIBRARY
+            NAMES
+                "indicator-v${AIDL_INDICATOR_VERSION}-cpp"
+                indicator-vcurrent-cpp
+                indicator-cpp
+            HINTS ${AIDL_INDICATOR_LIBRARY_HINTS})
+        if (AIDL_INDICATOR_LIBRARY)
+            target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_LIBRARY})
+        else()
+            message(FATAL_ERROR
+                "Could not find the AIDL Indicator library for SDK version ${AIDL_INDICATOR_VERSION}")
+        endif()
+    endif()
 else()
     message(FATAL_ERROR "Could not find AIDL Indicator headers - AIDL backend may fail to build")
 endif()
