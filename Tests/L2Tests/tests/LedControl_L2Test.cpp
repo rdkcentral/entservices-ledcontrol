@@ -140,11 +140,12 @@ TEST_F(LEDControl_L2test, JsonRpcStateMappingsAndRoundTrips)
 {
     for (const auto& mapping : mappings) {
         SCOPED_TRACE(mapping.json);
-        JsonObject params, result;
+        JsonObject params;
+        Core::JSON::Boolean result;
         params["state"] = mapping.json;
         ASSERT_EQ(Core::ERROR_NONE,
             InvokeServiceMethod("org.rdk.LEDControl.1", "setLEDState", params, result));
-        EXPECT_TRUE(result["success"].Boolean());
+        EXPECT_TRUE(result.Value());
         EXPECT_EQ(mapping.aidl, AidlMock::Snapshot().requestedState);
         JsonObject empty, current;
         ASSERT_EQ(Core::ERROR_NONE,
@@ -193,7 +194,11 @@ TEST_F(LEDControl_L2test, AidlAliasesAndUnknownCapabilities)
         ILEDControl::LEDState result {};
         EXPECT_EQ(Core::ERROR_NONE, led->GetLEDState(result));
         EXPECT_EQ(alias.state, result.state);
-        EXPECT_EQ(std::vector<std::string> { alias.json }, Supported());
+        const std::vector<std::string> expected =
+            alias.state == ILEDControl::LEDSTATE_NONE
+                ? std::vector<std::string> {}
+                : std::vector<std::string> { alias.json };
+        EXPECT_EQ(expected, Supported());
     }
     AidlMock::State mock;
     mock.supportedStates.clear();

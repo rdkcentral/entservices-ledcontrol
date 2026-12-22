@@ -220,13 +220,16 @@ namespace WPEFramework
             std::list<std::string> stateNames;
             for (const auto& aidlState : caps.supportedStates) {
                 WPEFramework::Exchange::ILEDControl::LEDControlState state;
-                if (aidlStateToLEDControlState(aidlState, state)) {
-                    const char* str = LEDControlStateToString(state);
-                    if (str != nullptr) {
-                        stateNames.emplace_back(str);
-                    }
-                } else {
+                if (!aidlStateToLEDControlState(aidlState, state)) {
                     LOGWARN("AIDL returned unrecognised state, skipping\n");
+                    continue;
+                }
+                if (ledControlStateToAidlState(state) == nullptr) {
+                    continue;
+                }
+                const char* str = LEDControlStateToString(state);
+                if (str != nullptr) {
+                    stateNames.emplace_back(str);
                 }
             }
             supportedLEDStates = Core::Service<RPC::StringIterator>::Create<RPC::IStringIterator>(stateNames);
