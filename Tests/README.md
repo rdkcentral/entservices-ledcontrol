@@ -2,7 +2,33 @@ As part of rdkservices open source activity and logical grouping of services int
 
 # Changes Done:
 Since the mock part is common across various plugins/repos and common for L1, L2 & etc, the gtest and gmock related stubs (including platform interface mocks) are moved to a new repo called "entservices-testframework" and L1 & L2 test files of each plugin moved to corresponding repos, you can find them inside Tests directory of each entservices-*.
-Hence, any modifications/additions related to mocks should be commited to entservices-testframework repo @ rdkcentral and any modifications/additions related to test case should be commited to Test directory of corresponding entservices repo.
+Shared framework mocks belong in entservices-testframework. LEDControl's AIDL test backend and test cases belong in this repository.
+
+## LEDControl AIDL backend
+
+The L1/L2 workflows and dependency script use **entservices-testframework 2.1.7**.
+The L2 fixture uses its activation and JSON-RPC helpers, not platform LED mocks.
+`RDK_SERVICES_L1_TEST` or `RDK_SERVICE_L2_TEST` makes CMake generate Binder/AIDL
+headers with `generate_aidl_stub_headers.sh` and build `libLEDControlAidlMock.so`.
+Both the production implementation and L2 test library link this shared library,
+so there is one mutex-protected mock state across the two DSOs.
+
+`Tests/aidl/IndicatorMock.h` exposes `Configure`, `Snapshot`, and `Reset`.
+Tests control service discovery, indicator IDs, capabilities, current state,
+Binder status failures, and boolean set rejection. Recorded requests and call
+counts verify that JSON-RPC and COM-RPC invoke the production implementation.
+Each fixture resets state and releases interfaces on teardown. Coverage includes
+all public writable states, AIDL aliases, unknown states, and initialization failures.
+
+These tests require the implementation in the Thunder process
+(`PLUGIN_LEDCONTROL_MODE=Off`, enforced by the L2 build); the mock does not provide
+cross-process state transport. Do not enable `L2_TEST_OOP_RPC` for this suite.
+Production builds without either test flag continue to use the real Indicator SDK
+and Binder libraries and never link the test backend.
+
+Run the L2 workflow locally with `./bin/act -W .github/workflows/L2-tests.yml`
+after installing act and the workflow prerequisites. Full L2 execution requires
+Thunder, entservices-apis, entservices-helpers, GoogleTest, and testframework.
 
 # Individual Repo Handling
 Each individual entservices-* repo was added with a .yml file to trigger L1, L2, L2-OOP test job in github workflow. This yml file triggers below mentioned build jobs in addition to regular build jobs (thunder, thunder tools & etc,).

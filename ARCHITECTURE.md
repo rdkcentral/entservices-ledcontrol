@@ -18,7 +18,7 @@ The system follows WPEFramework's plugin architecture pattern:
 ├─────────────────────────────────────────┤
 │      LEDControlImplementation           │
 ├─────────────────────────────────────────┤
-│         DS-HAL (Device Settings)        │
+│       AIDL Indicator (Binder)           │
 ├─────────────────────────────────────────┤
 │        Hardware LED Controller          │
 └─────────────────────────────────────────┘
@@ -44,26 +44,26 @@ The system follows WPEFramework's plugin architecture pattern:
 
 ### 3. Hardware Abstraction
 
-#### DS-HAL Integration
-The service integrates with RDK's Device Settings Hardware Abstraction Layer (DS-HAL):
+#### AIDL Indicator Integration
+The service uses the RDK AIDL Indicator SDK over Android Binder:
 
-- **dsFPD (Device Settings Front Panel Display)** APIs
-- Platform-specific LED controller drivers
-- Error code mapping from DS errors to WPEFramework error codes
-- State validation against hardware capabilities
+- **IIndicatorManager** discovers indicator IDs and returns an **IIndicator**
+- **IIndicator** exposes `getCapabilities`, `get`, and `set`
+- Binder status failures and rejected sets map to WPEFramework errors
+- Public LED enums map to AIDL state strings, including aliases
 
 #### Platform Initialization
-- Lazy initialization with `dsFPInit()`
-- Background worker thread for capability discovery
-- Graceful cleanup with `dsFPTerm()`
-- Exception handling for hardware failures
+- Starts the Binder thread pool and acquires the indicator service in the constructor
+- Selects the first indicator returned by the manager
+- Releases Binder handles during destruction
+- Unavailable services leave methods returning `ERROR_NOT_SUPPORTED`
 
 ### 4. Threading and Concurrency
 
 #### Thread Safety
 - **Critical Section Locking**: All hardware operations protected by `Core::CriticalSection`
-- **Worker Pool Integration**: Background tasks use WPEFramework's worker pool
-- **Asynchronous Initialization**: LED capability discovery runs asynchronously
+- **Binder Thread Pool**: Supports communication with the indicator service
+- **Capability Discovery**: Queries the indicator synchronously on each request
 
 #### Connection Management
 - Out-of-process communication support
@@ -76,11 +76,11 @@ The service integrates with RDK's Device Settings Hardware Abstraction Layer (DS
 Bidirectional state mapping between abstract and hardware representations:
 
 ```cpp
-LEDControlState → dsFPDLedState_t → Hardware Register
+LEDControlState → AIDL state string → IIndicator → Hardware LED Controller
 ```
 
 #### Supported States:
-- **NONE**: LED disabled
+- **NONE**: Read-only fallback for several AIDL states; cannot be set
 - **ACTIVE**: Device operational  
 - **STANDBY**: Low-power mode
 - **WPS_CONNECTING**: WiFi Protected Setup in progress
@@ -92,16 +92,16 @@ LEDControlState → dsFPDLedState_t → Hardware Register
 
 #### Dynamic Capability Discovery
 - Runtime detection of hardware-supported LED states
-- Bitfield-based capability caching
+- String-based capabilities queried from the indicator
 - Validation of requests against hardware capabilities
 
 ### 6. Error Handling and Resilience
 
 #### Layered Error Handling
-1. **Hardware Errors**: DS-HAL error codes mapped to standard errors
+1. **Hardware Errors**: Binder status and boolean set results mapped to standard errors
 2. **Validation Errors**: Parameter and state validation
 3. **System Errors**: Platform initialization and resource failures
-4. **Exception Safety**: Comprehensive exception catching and logging
+4. **Initialization Safety**: Exceptions during service acquisition are caught and logged
 
 #### Logging Integration
 - Structured logging via WPEFramework's logging system
@@ -131,7 +131,7 @@ LEDControlState → dsFPDLedState_t → Hardware Register
 - Edge case and error condition validation
 
 #### Mock Integration
-- DS-HAL function mocking for isolated testing
+- Repository-local AIDL stubs with shared, controllable state for in-process L2 testing
 - Deterministic test scenarios
 - Coverage for all LED states and error conditions
 
@@ -149,7 +149,7 @@ LEDControlState → dsFPDLedState_t → Hardware Register
 - API evolution without breaking changes
 
 ### Platform Portability
-- Hardware abstraction through DS-HAL
+- Hardware abstraction through the AIDL Indicator service
 - Platform-specific build configurations
 - Configurable LED state support per device type
 

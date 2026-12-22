@@ -26,6 +26,10 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 find_package(${NAMESPACE}Plugins REQUIRED)
 find_package(${NAMESPACE}Definitions REQUIRED)
 find_package(CompileSettingsDebug CONFIG REQUIRED)
+find_package(${NAMESPACE}Helpers CONFIG QUIET)
+if (NOT TARGET ${NAMESPACE}::${NAMESPACE}Helpers)
+    find_package(${NAMESPACE}Helpers REQUIRED)
+endif()
 
 add_library(${MODULE_NAME} SHARED
         LEDControl.cpp
@@ -35,10 +39,9 @@ set_target_properties(${MODULE_NAME} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED YES)
 
-target_include_directories(${MODULE_NAME} PRIVATE ../helpers)
-
 target_link_libraries(${MODULE_NAME}
     PRIVATE
+        ${NAMESPACE}::${NAMESPACE}Helpers
         CompileSettingsDebug::CompileSettingsDebug
         ${NAMESPACE}Plugins::${NAMESPACE}Plugins
         ${NAMESPACE}Definitions::${NAMESPACE}Definitions)
@@ -55,30 +58,78 @@ set_target_properties(${PLUGIN_IMPLEMENTATION} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED YES)
 
-if (RDK_SERVICE_L2_TEST)
-   find_library(TESTMOCKLIB_LIBRARIES NAMES TestMocklib)
-   if (TESTMOCKLIB_LIBRARIES)
-       message ("linking mock libraries ${TESTMOCKLIB_LIBRARIES} library")
-       target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${TESTMOCKLIB_LIBRARIES})
-   else (TESTMOCKLIB_LIBRARIES)
-       message ("Require ${TESTMOCKLIB_LIBRARIES} library")
-   endif (TESTMOCKLIB_LIBRARIES)
-endif (RDK_SERVICES_L2_TEST)
-
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE MODULE_NAME=Plugin_${PLUGIN_NAME})
 
-find_package(Binder QUIET)
-if (Binder_FOUND)
-    target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_INCLUDE_DIRS})
-    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_LIBRARIES})
+if(RDK_SERVICES_L1_TEST OR RDK_SERVICE_L2_TEST)
+    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE LEDControlAidlMock)
 else()
-    # Fall back to conventional binder library names when no cmake package is available
-    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE libbinder.so libutils.so)
+    find_package(Binder QUIET)
+    if (Binder_FOUND)
+        target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_INCLUDE_DIRS})
+        target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${Binder_LIBRARIES})
+    else()
+        target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE libbinder.so libutils.so)
+    endif()
 endif()
 
+if(NOT RDK_SERVICES_L1_TEST AND NOT RDK_SERVICE_L2_TEST)
+set(AIDL_INDICATOR_VERSION "0.2.0.0" CACHE STRING
+    "Version of the AIDL Indicator SDK headers to use")
 
-target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ../helpers)
-target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE indicator-cpp)
+# The Indicator SDK stages generated headers beneath include/indicator/<version>.
+set(AIDL_INDICATOR_INCLUDE_HINTS
+    "${CMAKE_INSTALL_PREFIX}/include/indicator/${AIDL_INDICATOR_VERSION}"
+    "${CMAKE_INSTALL_PREFIX}/include/rdk-halif-aidl/indicator/${AIDL_INDICATOR_VERSION}/include"
+    "/usr/include/indicator/${AIDL_INDICATOR_VERSION}"
+    "/usr/include/rdk-halif-aidl/indicator/${AIDL_INDICATOR_VERSION}/include"
+    "/usr/local/include/indicator/${AIDL_INDICATOR_VERSION}"
+    "/usr/local/include/rdk-halif-aidl/indicator/${AIDL_INDICATOR_VERSION}/include")
+if (HALIF_INCLUDE_DIR)
+    list(APPEND AIDL_INDICATOR_INCLUDE_HINTS
+        "${HALIF_INCLUDE_DIR}/indicator/${AIDL_INDICATOR_VERSION}/include"
+        "${HALIF_INCLUDE_DIR}/indicator/${AIDL_INDICATOR_VERSION}")
+endif()
+
+find_path(AIDL_INDICATOR_INCLUDE_DIR
+    NAMES com/rdk/hal/indicator/IIndicatorManager.h
+    HINTS
+        ${AIDL_INDICATOR_INCLUDE_HINTS}
+        "${CMAKE_INSTALL_PREFIX}/include"
+        /usr/include
+        /usr/local/include)
+if (AIDL_INDICATOR_INCLUDE_DIR)
+    target_include_directories(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_INCLUDE_DIR})
+    file(GLOB AIDL_INDICATOR_STUBS
+        "${AIDL_INDICATOR_INCLUDE_DIR}/com/rdk/hal/indicator/*.cpp")
+    if (AIDL_INDICATOR_STUBS)
+        target_sources(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_STUBS})
+    elseif (NOT RDK_SERVICES_L1_TEST AND NOT RDK_SERVICE_L2_TEST)
+        set(AIDL_INDICATOR_LIBRARY_HINTS
+            "${CMAKE_INSTALL_PREFIX}/lib/rdk-halif-aidl"
+            /usr/lib/rdk-halif-aidl
+            /usr/local/lib/rdk-halif-aidl)
+        if (HALIF_LIB_DIR)
+            list(APPEND AIDL_INDICATOR_LIBRARY_HINTS "${HALIF_LIB_DIR}")
+        endif()
+        find_library(AIDL_INDICATOR_LIBRARY
+            NAMES
+                "indicator-v${AIDL_INDICATOR_VERSION}-cpp"
+                indicator-vcurrent-cpp
+                indicator-cpp
+            HINTS ${AIDL_INDICATOR_LIBRARY_HINTS})
+        if (AIDL_INDICATOR_LIBRARY)
+            target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${AIDL_INDICATOR_LIBRARY})
+        else()
+            message(FATAL_ERROR
+                "Could not find the AIDL Indicator library for SDK version ${AIDL_INDICATOR_VERSION}")
+        endif()
+    endif()
+else()
+    message(FATAL_ERROR "Could not find AIDL Indicator headers - AIDL backend may fail to build")
+endif()
+endif()
+
+target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${NAMESPACE}::${NAMESPACE}Helpers)
 target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${NAMESPACE}Plugins::${NAMESPACE}Plugins -lpthread)
 
 #target_link_libraries(${MODULE_NAME} PRIVATE ${NAMESPACE}Plugins::${NAMESPACE}Plugins)

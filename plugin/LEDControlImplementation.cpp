@@ -122,11 +122,17 @@ namespace WPEFramework
             };
 
             constexpr AidlAliasEntry kAidlAliasMap[] = {
-                { "IP_ACQUIRED", LEDControlState::LEDSTATE_ACTIVE },
-                { "OFF",         LEDControlState::LEDSTATE_STANDBY },
-                { "DEEP_SLEEP",  LEDControlState::LEDSTATE_STANDBY },
+                { "NONE",            LEDControlState::LEDSTATE_NONE },
+                { "BOOT",            LEDControlState::LEDSTATE_NONE },
+                { "IP_ACQUIRED",     LEDControlState::LEDSTATE_ACTIVE },
+                { "OFF",             LEDControlState::LEDSTATE_STANDBY },
+                { "DEEP_SLEEP",      LEDControlState::LEDSTATE_STANDBY },
+                { "NO_IP",           LEDControlState::LEDSTATE_NONE },
+                { "WIFI_ERROR",      LEDControlState::LEDSTATE_NONE },
+                { "WPS_SES_OVERLAP", LEDControlState::LEDSTATE_NONE },
+                { "PSU_FAILURE",     LEDControlState::LEDSTATE_NONE },  
             };
-
+                
             const LEDStateMapEntry* findByLEDState(const LEDControlState state)
             {
                 for (const auto& entry : kLEDStateMap) {
@@ -214,13 +220,16 @@ namespace WPEFramework
             std::list<std::string> stateNames;
             for (const auto& aidlState : caps.supportedStates) {
                 WPEFramework::Exchange::ILEDControl::LEDControlState state;
-                if (aidlStateToLEDControlState(aidlState, state)) {
-                    const char* str = LEDControlStateToString(state);
-                    if (str != nullptr) {
-                        stateNames.emplace_back(str);
-                    }
-                } else {
+                if (!aidlStateToLEDControlState(aidlState, state)) {
                     LOGWARN("AIDL returned unrecognised state, skipping\n");
+                    continue;
+                }
+                if (ledControlStateToAidlState(state) == nullptr) {
+                    continue;
+                }
+                const char* str = LEDControlStateToString(state);
+                if (str != nullptr) {
+                    stateNames.emplace_back(str);
                 }
             }
             supportedLEDStates = Core::Service<RPC::StringIterator>::Create<RPC::IStringIterator>(stateNames);
@@ -247,9 +256,8 @@ namespace WPEFramework
             }
 
             if (!aidlStateToLEDControlState(aidlState, ledState)) {
-                LOGWARN("Unrecognised AIDL state returned by IIndicator::get; defaulting to LEDSTATE_NONE\n");
-                ledState = WPEFramework::Exchange::ILEDControl::LEDSTATE_NONE;
-                return Core::ERROR_NONE;
+                LOGWARN("Unrecognised AIDL state returned by IIndicator::get\n");
+                return Core::ERROR_READ_ERROR;
             }
             return Core::ERROR_NONE;
         }
@@ -269,8 +277,13 @@ namespace WPEFramework
         Core::hresult LEDControlImplementation::SetLEDState(const WPEFramework::Exchange::ILEDControl::LEDControlState& state, bool& success)
         {
             LOGINFO("");
+            success = false;
             if (!m_isPlatInitialized || m_indicator == nullptr) {
                 LOGERR("AIDL indicator not available\n");
+                return Core::ERROR_NOT_SUPPORTED;
+            }
+
+            if (state == WPEFramework::Exchange::ILEDControl::LEDSTATE_NONE) {
                 return Core::ERROR_NOT_SUPPORTED;
             }
 

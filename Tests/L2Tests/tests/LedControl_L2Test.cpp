@@ -19,1018 +19,277 @@
 
 #include "L2Tests.h"
 #include "L2TestsMock.h"
-#include <condition_variable>
-#include <fstream>
-#include <gmock/gmock.h>
+#include <IndicatorMock.h>
 #include <gtest/gtest.h>
 #include <interfaces/ILEDControl.h>
-#include <iterator>
-#include <mutex>
 
-#define TEST_LOG(x, ...)                                                                                                                         \
-    fprintf(stderr, "\033[1;32m[%s:%d](%s)<PID:%d><TID:%d>" x "\n\033[0m", __FILE__, __LINE__, __FUNCTION__, getpid(), gettid(), ##__VA_ARGS__); \
-    fflush(stderr);
-
-#define LED_CALLSIGN _T("org.rdk.LEDControl.1")
-#define LEDL2TEST_CALLSIGN _T("L2tests.1")
-
-using ::testing::NiceMock;
 using namespace WPEFramework;
-using testing::StrictMock;
-using ::WPEFramework::Exchange::ILEDControl;
+using Exchange::ILEDControl;
+namespace AidlMock = LEDControlAidlMock;
+
+namespace {
+struct StateMapping {
+    ILEDControl::LEDControlState state;
+    const char* json;
+    const char* aidl;
+};
+const StateMapping mappings[] = {
+    { ILEDControl::LEDSTATE_ACTIVE, "ACTIVE", "ACTIVE" },
+    { ILEDControl::LEDSTATE_STANDBY, "STANDBY", "STANDBY" },
+    { ILEDControl::LEDSTATE_WPS_CONNECTING, "WPS_CONNECTING", "WPS_CONNECTING" },
+    { ILEDControl::LEDSTATE_WPS_CONNECTED, "WPS_CONNECTED", "WPS_CONNECTED" },
+    { ILEDControl::LEDSTATE_WPS_ERROR, "WPS_ERROR", "WPS_ERROR" },
+    { ILEDControl::LEDSTATE_FACTORY_RESET, "FACTORY_RESET", "FULL_SYSTEM_RESET" },
+    { ILEDControl::LEDSTATE_USB_UPGRADE, "USB_UPGRADE", "USB_UPGRADE" },
+    { ILEDControl::LEDSTATE_DOWNLOAD_ERROR, "DOWNLOAD_ERROR", "SOFTWARE_DOWNLOAD_ERROR" },
+};
+}
 
 class LEDControl_L2test : public L2TestMocks {
 protected:
-    virtual ~LEDControl_L2test() override;
+    void SetUp() override { Start(AidlMock::State {}); }
+    void TearDown() override
+    {
+        Stop();
+        AidlMock::Reset();
+    }
 
-public:
-    LEDControl_L2test();
-    uint32_t CreateDeviceLEDControlInterfaceObject();
+    void Start(const AidlMock::State& state)
+    {
+        AidlMock::Configure(state);
+        ASSERT_EQ(Core::ERROR_NONE, ActivateService("org.rdk.LEDControl"));
+        active = true;
+        engine = Core::ProxyType<RPC::InvokeServerType<1, 0, 4>>::Create();
+        client = Core::ProxyType<RPC::CommunicatorClient>::Create(
+            Core::NodeId("/tmp/communicator"), Core::ProxyType<Core::IIPCServer>(engine));
+        ASSERT_TRUE(client.IsValid());
+#if ((THUNDER_VERSION == 2) || ((THUNDER_VERSION == 4) && (THUNDER_VERSION_MINOR == 2)))
+        engine->Announcements(client->Announcement());
+#endif
+        shell = client->Open<PluginHost::IShell>(_T("org.rdk.LEDControl"), ~0, 3000);
+        ASSERT_NE(nullptr, shell);
+        led = shell->QueryInterface<ILEDControl>();
+        ASSERT_NE(nullptr, led);
+    }
 
-protected:
-    /** @brief Pointer to the IShell interface */
-    PluginHost::IShell* m_controller_LED;
+    void Stop()
+    {
+        if (led) { led->Release(); led = nullptr; }
+        if (shell) { shell->Release(); shell = nullptr; }
+        if (client.IsValid()) client.Release();
+        if (engine.IsValid()) engine.Release();
+        if (active) {
+            EXPECT_EQ(Core::ERROR_NONE, DeactivateService("org.rdk.LEDControl"));
+            active = false;
+        }
+    }
 
-    /** @brief Pointer to the ILEDControl interface */
-    Exchange::ILEDControl* m_LEDplugin;
+    std::vector<std::string> Supported()
+    {
+        RPC::IStringIterator* iterator = nullptr;
+        bool success = false;
+        EXPECT_EQ(Core::ERROR_NONE, led->GetSupportedLEDStates(iterator, success));
+        EXPECT_TRUE(success);
+        std::vector<std::string> result;
+        if (iterator) {
+            std::string value;
+            while (iterator->Next(value)) result.push_back(value);
+            iterator->Release();
+        } else {
+            ADD_FAILURE() << "Missing supported-state iterator";
+        }
+        return result;
+    }
+
+    ILEDControl* led = nullptr;
+    PluginHost::IShell* shell = nullptr;
+    bool active = false;
+    Core::ProxyType<RPC::InvokeServerType<1, 0, 4>> engine;
+    Core::ProxyType<RPC::CommunicatorClient> client;
 };
 
-LEDControl_L2test::LEDControl_L2test()
-    : L2TestMocks()
+TEST_F(LEDControl_L2test, DiscoversIndicatorThroughBinder)
 {
-    uint32_t status = Core::ERROR_GENERAL;
+    EXPECT_EQ("com.rdk.hal.indicator.IIndicatorManager/default",
+        AidlMock::Snapshot().requestedService);
+    EXPECT_EQ("default", AidlMock::Snapshot().requestedId);
+}
 
-    ON_CALL(*p_dsFPDMock, dsFPInit())
-        .WillByDefault(testing::Return(dsERR_NONE));
-
-    /* In constructor, plugin prefetches the supported LED states. Enable every states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>(
-                (1 << dsFPD_LED_DEVICE_ACTIVE) | (1 << dsFPD_LED_DEVICE_STANDBY) |
-                (1 << dsFPD_LED_DEVICE_WPS_CONNECTING) | (1 << dsFPD_LED_DEVICE_WPS_CONNECTED) |
-                (1 << dsFPD_LED_DEVICE_WPS_ERROR) | (1 << dsFPD_LED_DEVICE_FACTORY_RESET) |
-                (1 << dsFPD_LED_DEVICE_USB_UPGRADE) | (1 << dsFPD_LED_DEVICE_SOFTWARE_DOWNLOAD_ERROR)
-            ),
-            ::testing::Return(dsERR_NONE)));
-
-    /* Activate plugin in constructor */
-    status = ActivateService("org.rdk.LEDControl");
-    EXPECT_EQ(Core::ERROR_NONE, status);
-
-    if (CreateDeviceLEDControlInterfaceObject() != Core::ERROR_NONE) {
-        TEST_LOG("Invalid LEDControl_Client");
-    } else {
-        EXPECT_TRUE(m_controller_LED != nullptr);
-        if (m_controller_LED) {
-            EXPECT_TRUE(m_LEDplugin != nullptr);
-            if (m_LEDplugin) {
-            } else {
-                TEST_LOG("m_LEDplugin is NULL");
-            }
-        } else {
-            TEST_LOG("m_controller_LED is NULL");
-        }
+TEST_F(LEDControl_L2test, ComRpcStateMappingsAndRoundTrips)
+{
+    for (const auto& mapping : mappings) {
+        SCOPED_TRACE(mapping.json);
+        AidlMock::State mock;
+        mock.supportedStates = { mapping.aidl };
+        AidlMock::Configure(mock);
+        EXPECT_EQ(std::vector<std::string> { mapping.json }, Supported());
+        bool success = false;
+        EXPECT_EQ(Core::ERROR_NONE, led->SetLEDState(mapping.state, success));
+        EXPECT_TRUE(success);
+        EXPECT_EQ(mapping.aidl, AidlMock::Snapshot().requestedState);
+        ILEDControl::LEDState result {};
+        EXPECT_EQ(Core::ERROR_NONE, led->GetLEDState(result));
+        EXPECT_EQ(mapping.state, result.state);
+        EXPECT_EQ(1u, AidlMock::Snapshot().capabilitiesCalls);
+        EXPECT_EQ(1u, AidlMock::Snapshot().setCalls);
+        EXPECT_EQ(1u, AidlMock::Snapshot().getCalls);
     }
 }
 
-LEDControl_L2test::~LEDControl_L2test()
+TEST_F(LEDControl_L2test, JsonRpcStateMappingsAndRoundTrips)
 {
-    TEST_LOG("Inside LEDControl_L2test destructor");
-
-    ON_CALL(*p_dsFPDMock, dsFPTerm())
-        .WillByDefault(testing::Return(dsERR_NONE));
-
-    if (m_LEDplugin) {
-        m_LEDplugin->Release();
-        m_LEDplugin = nullptr;
+    for (const auto& mapping : mappings) {
+        SCOPED_TRACE(mapping.json);
+        JsonObject params;
+        Core::JSON::Boolean result;
+        params["state"] = mapping.json;
+        ASSERT_EQ(Core::ERROR_NONE,
+            InvokeServiceMethod("org.rdk.LEDControl.1", "setLEDState", params, result));
+        EXPECT_TRUE(result.Value());
+        EXPECT_EQ(mapping.aidl, AidlMock::Snapshot().requestedState);
+        JsonObject empty, current;
+        ASSERT_EQ(Core::ERROR_NONE,
+            InvokeServiceMethod("org.rdk.LEDControl.1", "getLEDState", empty, current));
+        ASSERT_TRUE(current.HasLabel("state"));
+        EXPECT_EQ(mapping.json, current["state"].String());
     }
-    if (m_controller_LED) {
-        m_controller_LED->Release();
-        m_controller_LED = nullptr;
-    }
-
-    uint32_t status = Core::ERROR_GENERAL;
-
-    /* Deactivate plugin in destructor */
-    status = DeactivateService("org.rdk.LEDControl");
-    EXPECT_EQ(Core::ERROR_NONE, status);
 }
 
-uint32_t LEDControl_L2test::CreateDeviceLEDControlInterfaceObject()
+TEST_F(LEDControl_L2test, JsonRpcCapabilitiesUseAidlNames)
 {
-    uint32_t return_value = Core::ERROR_GENERAL;
-    Core::ProxyType<RPC::InvokeServerType<1, 0, 4>> LEDControl_Engine;
-    Core::ProxyType<RPC::CommunicatorClient> LEDControl_Client;
-
-    TEST_LOG("Creating LEDControl_Engine");
-    LEDControl_Engine = Core::ProxyType<RPC::InvokeServerType<1, 0, 4>>::Create();
-    LEDControl_Client = Core::ProxyType<RPC::CommunicatorClient>::Create(Core::NodeId("/tmp/communicator"), Core::ProxyType<Core::IIPCServer>(LEDControl_Engine));
-
-    TEST_LOG("Creating LEDControl_Engine Announcements");
-#if ((THUNDER_VERSION == 2) || ((THUNDER_VERSION == 4) && (THUNDER_VERSION_MINOR == 2)))
-    LEDControl_Engine->Announcements(mLEDControl_Client->Announcement());
-#endif
-    if (!LEDControl_Client.IsValid()) {
-        TEST_LOG("Invalid LEDControl_Client");
-    } else {
-        m_controller_LED = LEDControl_Client->Open<PluginHost::IShell>(_T("org.rdk.LEDControl"), ~0, 3000);
-        if (m_controller_LED) {
-            m_LEDplugin = m_controller_LED->QueryInterface<Exchange::ILEDControl>();
-            return_value = Core::ERROR_NONE;
-        }
-    }
-    return return_value;
-}
-
-/************Test case Details **************************
-** 1.getSupportedLEDStates with states set as "ACTIVE,STANDBY" using jsonrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, JSONRPC_GetSupportedLEDStates_ACTIVE)
-{
-    JSONRPC::LinkType<Core::JSON::IElement> jsonrpc(LED_CALLSIGN, LEDL2TEST_CALLSIGN);
-    uint32_t status = Core::ERROR_GENERAL;
-    JsonObject param, result;
-
-    //mock dsFPGetSupportedLEDStates to respond with ACTIVE and STANDBY states
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_ACTIVE | 1 << dsFPD_LED_DEVICE_STANDBY),
-            ::testing::Return(dsERR_NONE)));
-
-    status = InvokeServiceMethod("org.rdk.LEDControl.1", "getSupportedLEDStates", param, result);
-    EXPECT_EQ(Core::ERROR_NONE, status);
+    auto mock = AidlMock::Snapshot();
+    mock.supportedStates = { "FULL_SYSTEM_RESET", "SOFTWARE_DOWNLOAD_ERROR" };
+    AidlMock::Configure(mock);
+    JsonObject params, result;
+    ASSERT_EQ(Core::ERROR_NONE,
+        InvokeServiceMethod("org.rdk.LEDControl.1", "getSupportedLEDStates", params, result));
     EXPECT_TRUE(result["success"].Boolean());
+    ASSERT_TRUE(result.HasLabel("supportedLEDStates"));
+    auto states = result["supportedLEDStates"].Array();
+    ASSERT_EQ(2u, states.Length());
+    EXPECT_EQ("FACTORY_RESET", states[0].String());
+    EXPECT_EQ("DOWNLOAD_ERROR", states[1].String());
+    EXPECT_EQ(1u, AidlMock::Snapshot().capabilitiesCalls);
 }
 
-/************Test case Details **************************
-** 1.setLEDState with states set as "ACTIVE" using jsonrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, JSONRPC_Set_LEDState_ACTIVE)
+TEST_F(LEDControl_L2test, AidlAliasesAndUnknownCapabilities)
 {
-    JSONRPC::LinkType<Core::JSON::IElement> jsonrpc(LED_CALLSIGN, LEDL2TEST_CALLSIGN);
-    uint32_t status = Core::ERROR_GENERAL;
-    JsonObject param, response;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    param["state"] = "ACTIVE";
-    status = InvokeServiceMethod("org.rdk.LEDControl.1", "setLEDState", param, response);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-}
-
-/************Test case Details **************************
-** 1.getLEDState with states set as "ACTIVE" using jsonrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, JSONRPC_Get_LEDState_ACTIVE)
-{
-    JSONRPC::LinkType<Core::JSON::IElement> jsonrpc(LED_CALLSIGN, LEDL2TEST_CALLSIGN);
-    uint32_t status = Core::ERROR_GENERAL;
-    JsonObject param, result;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_ACTIVE),
-            ::testing::Return(dsERR_NONE)));
-
-    status = InvokeServiceMethod("org.rdk.LEDControl.1", "getLEDState", param, result);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    if (result.HasLabel("state")) {
-        EXPECT_EQ(result["state"].String(), "ACTIVE");
-    } else {
-        FAIL() << "state not found in response";
+    const StateMapping aliases[] = {
+        { ILEDControl::LEDSTATE_NONE, "NONE", "NONE" },
+        { ILEDControl::LEDSTATE_NONE, "NONE", "BOOT" },
+        { ILEDControl::LEDSTATE_ACTIVE, "ACTIVE", "IP_ACQUIRED" },
+        { ILEDControl::LEDSTATE_STANDBY, "STANDBY", "OFF" },
+        { ILEDControl::LEDSTATE_STANDBY, "STANDBY", "DEEP_SLEEP" },
+        { ILEDControl::LEDSTATE_NONE, "NONE", "NO_IP" },
+        { ILEDControl::LEDSTATE_NONE, "NONE", "WIFI_ERROR" },
+        { ILEDControl::LEDSTATE_NONE, "NONE", "WPS_SES_OVERLAP" },
+        { ILEDControl::LEDSTATE_NONE, "NONE", "PSU_FAILURE" },
+    };
+    for (const auto& alias : aliases) {
+        SCOPED_TRACE(alias.aidl);
+        AidlMock::State mock;
+        mock.currentState = alias.aidl;
+        mock.supportedStates = { alias.aidl, "UNKNOWN_FUTURE_STATE" };
+        AidlMock::Configure(mock);
+        ILEDControl::LEDState result {};
+        EXPECT_EQ(Core::ERROR_NONE, led->GetLEDState(result));
+        EXPECT_EQ(alias.state, result.state);
+        const std::vector<std::string> expected =
+            alias.state == ILEDControl::LEDSTATE_NONE
+                ? std::vector<std::string> {}
+                : std::vector<std::string> { alias.json };
+        EXPECT_EQ(expected, Supported());
     }
+    AidlMock::State mock;
+    mock.supportedStates.clear();
+    AidlMock::Configure(mock);
+    EXPECT_TRUE(Supported().empty());
 }
 
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "ACTIVE" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_ACTIVE)
+TEST_F(LEDControl_L2test, UnknownGetStateReturnsReadError)
 {
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_ACTIVE),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
+    auto mock = AidlMock::Snapshot();
+    mock.currentState = "UNKNOWN_FUTURE_STATE";
+    AidlMock::Configure(mock);
+    ILEDControl::LEDState result {};
+    EXPECT_EQ(Core::ERROR_READ_ERROR, led->GetLEDState(result));
 }
 
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "STANDBY" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_STANDBY)
+TEST_F(LEDControl_L2test, InvalidSetStatesDoNotReachAidl)
 {
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_STANDBY),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "WPSCONNECTING" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_WPSCONNECTING)
-{
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_WPS_CONNECTING),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "WPSCONNECTED" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_WPSCONNECTED)
-{
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_WPS_CONNECTED),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "WPSERROR" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_WPSERROR)
-{
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_WPS_ERROR),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "FACTORY_RESET" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_RESET)
-{
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_FACTORY_RESET),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "USB_UPGRADE" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_USBUPGRADE)
-{
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_USB_UPGRADE),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with states set as "SOFTWARE_DOWNLOAD_ERROR" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_DOWNLOADERROR)
-{
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(1 << dsFPD_LED_DEVICE_SOFTWARE_DOWNLOAD_ERROR),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-
-    if (supportedLEDStates != nullptr) {
-        string value;
-        while (supportedLEDStates->Next(value) == true) {
-            TEST_LOG("supportedLEDState: %s", value.c_str());
-        }
-        EXPECT_EQ(static_cast<unsigned int>(1), supportedLEDStates->Count());
-    } else {
-        TEST_LOG("supportedLEDStates is empty!");
-    }
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with mock returning error using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, GetSupportedLEDStates_ErrorCase)
-{
-    uint32_t status = Core::ERROR_NONE;
-    bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    //return dsERR_GENERAL for failure case
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::Return(dsERR_GENERAL));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_GENERAL);
-    EXPECT_FALSE(success);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "ACTIVE" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_ACTIVE)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_ACTIVE;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_ACTIVE)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state set to be "ACTIVE" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_ACTIVE)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_ACTIVE),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_ACTIVE);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "STANDBY" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_STANDBY)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_STANDBY;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_STANDBY)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state set to be "STANDBY" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_STANDBY)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_STANDBY),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_STANDBY);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "WPS_CONNECTING" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_WPSCONNECTING)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_WPS_CONNECTING;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_WPS_CONNECTING)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state set to be "WPS_CONNECTING" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_WPSCONNECTING)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_WPS_CONNECTING),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_WPS_CONNECTING);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "WPS_CONNECTED" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_CONNECTED)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_WPS_CONNECTED;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_WPS_CONNECTED)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state returned as "WPS_CONNECTED" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_WPSCONNECTED)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_WPS_CONNECTED),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_WPS_CONNECTED);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "WPS_ERROR" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_ERROR)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_WPS_ERROR;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_WPS_ERROR)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state returned as "WPS_ERROR" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_ERROR)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_WPS_ERROR),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_WPS_ERROR);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "FACTORY_RESET" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_FACTORYRESET)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_FACTORY_RESET;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_FACTORY_RESET)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state returned as "DEVICE_FACTORY_RESET" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_FACTORYRESET)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_FACTORY_RESET),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_FACTORY_RESET);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "USB_UPGRADE" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_USBUPGRADE)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_USB_UPGRADE;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_USB_UPGRADE)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state returned as "DEVICE_USB_UPGRADE" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_USBUPGRADE)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_USB_UPGRADE),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_USB_UPGRADE);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "DOWNLOAD_ERROR" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_DOWNLOADERROR)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_DOWNLOAD_ERROR;
-    bool success = false;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_SOFTWARE_DOWNLOAD_ERROR)),
-            ::testing::Return(dsERR_NONE)));
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_NONE));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-    EXPECT_TRUE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state returned as "SOFTWARE_DOWNLOAD_ERROR" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_DOWNLOADERROR)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_SOFTWARE_DOWNLOAD_ERROR),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_DOWNLOAD_ERROR);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with state returned as "NONE" using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_FPD_LED_DEVICE_NONE)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_NONE),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_NONE);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-    EXPECT_EQ(LEDState.state, Exchange::ILEDControl::LEDSTATE_NONE);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "NONE" using comrpc (NONE is VALID but NOT SUPPORTED state)
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_NONE)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_NONE;
     bool success = true;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_NONE)),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NOT_SUPPORTED);
+    EXPECT_EQ(Core::ERROR_NOT_SUPPORTED, led->SetLEDState(ILEDControl::LEDSTATE_NONE, success));
     EXPECT_FALSE(success);
+    for (auto state : { ILEDControl::LEDSTATE_MAX,
+                       static_cast<ILEDControl::LEDControlState>(999) }) {
+        success = true;
+        EXPECT_EQ(Core::ERROR_BAD_REQUEST, led->SetLEDState(state, success));
+        EXPECT_FALSE(success);
+    }
+    EXPECT_EQ(0u, AidlMock::Snapshot().setCalls);
 }
 
-/************Test case Details **************************
-** 1.SetLEDState with state set to be "NONE" using comrpc (NONE is INVALID and NOT SUPPORTED state)
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_NONE_NegativeTC)
+TEST_F(LEDControl_L2test, BinderStatusFailuresPropagate)
 {
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_NONE;
-    bool success = true;
-
-    /* In constructor, plugin prefetches the supported LED states. Enable required states. */
-    ON_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillByDefault(::testing::DoAll(
-            ::testing::SetArgPointee<0>((1 << dsFPD_LED_DEVICE_ACTIVE)),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_NOT_SUPPORTED);
-    EXPECT_FALSE(success);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with dsFPGetLEDState mock returning dsFPD_LED_DEVICE_MAX for Unsupported LED state using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_defaultCase)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::DoAll(
-            ::testing::SetArgPointee<0>(dsFPD_LED_DEVICE_MAX),
-            ::testing::Return(dsERR_NONE)));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_READ_ERROR);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-}
-
-/************Test case Details **************************
-** 1.GetLEDState with dsFPGetLEDState mock returning error using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Get_LEDState_Errorcase)
-{
-    Exchange::ILEDControl::LEDState LEDState;
-    uint32_t status = Core::ERROR_NONE;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_GENERAL));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_GENERAL);
-
-    TEST_LOG("GetLEDState returned: %d", LEDState.state);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with invalid parameter using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_InvalidParameter)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_MAX;
-    bool success = true;
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_BAD_REQUEST);
-    EXPECT_FALSE(success);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with empty parameter using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_emptyParameter)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = static_cast<Exchange::ILEDControl::LEDControlState>(999); // Invalid enum value
-    bool success = true;
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_BAD_REQUEST);
-    EXPECT_FALSE(success);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with dsFPSetLEDState mock returning error using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, Set_LEDState_dsFPSetLEDState_Error)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_DOWNLOAD_ERROR;
-    bool success = true;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Return(dsERR_GENERAL));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_GENERAL);
-    EXPECT_FALSE(success);
-}
-
-/************Test case Details **************************
-** 1.GetSupportedLEDStates with dsFPGetSupportedLEDStates mock raising exception using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, dsFPGetSupportedLEDStates_RaiseException)
-{
-    uint32_t status = Core::ERROR_NONE;
+    AidlMock::State mock;
+    mock.capabilitiesOk = mock.getOk = mock.setOk = false;
+    AidlMock::Configure(mock);
+    RPC::IStringIterator* iterator = nullptr;
     bool success = false;
-    WPEFramework::RPC::IStringIterator* supportedLEDStates;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetSupportedLEDStates(::testing::_))
-        .WillOnce(::testing::Invoke([](unsigned int* states) {
-            throw std::runtime_error("Simulated Exception");
-            return dsERR_NONE;
-        }));
-
-    status = m_LEDplugin->GetSupportedLEDStates(supportedLEDStates, success);
-    EXPECT_EQ(status, Core::ERROR_GENERAL);
+    EXPECT_EQ(Core::ERROR_GENERAL, led->GetSupportedLEDStates(iterator, success));
     EXPECT_FALSE(success);
+    EXPECT_EQ(nullptr, iterator);
+    if (iterator) iterator->Release();
+    ILEDControl::LEDState result {};
+    EXPECT_EQ(Core::ERROR_GENERAL, led->GetLEDState(result));
+    success = true;
+    EXPECT_EQ(Core::ERROR_GENERAL, led->SetLEDState(ILEDControl::LEDSTATE_ACTIVE, success));
+    EXPECT_FALSE(success);
+    EXPECT_EQ(1u, AidlMock::Snapshot().capabilitiesCalls);
+    EXPECT_EQ(1u, AidlMock::Snapshot().getCalls);
+    EXPECT_EQ(1u, AidlMock::Snapshot().setCalls);
 }
 
-/************Test case Details **************************
-** 1.GetLEDState with dsFPGetLEDState mock raising exception using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, dsFPGetLEDState_RaiseException)
+TEST_F(LEDControl_L2test, SetRejectionIsNotTransportSuccess)
 {
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDState LEDState;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPGetLEDState(::testing::_))
-        .WillOnce(::testing::Invoke([](dsFPDLedState_t* states) {
-            throw std::runtime_error("Simulated Exception");
-            return dsERR_NONE;
-        }));
-
-    status = m_LEDplugin->GetLEDState(LEDState);
-    EXPECT_EQ(status, Core::ERROR_GENERAL);
-}
-
-/************Test case Details **************************
-** 1.SetLEDState with dsFPSetLEDState mock raising exception using comrpc
-*******************************************************/
-
-TEST_F(LEDControl_L2test, dsFPSetLEDState_RaiseException)
-{
-    uint32_t status = Core::ERROR_NONE;
-    Exchange::ILEDControl::LEDControlState State = Exchange::ILEDControl::LEDSTATE_DOWNLOAD_ERROR;
+    auto mock = AidlMock::Snapshot();
+    mock.setResult = false;
+    AidlMock::Configure(mock);
     bool success = true;
-
-    EXPECT_CALL(*p_dsFPDMock, dsFPSetLEDState(::testing::_))
-        .WillOnce(::testing::Invoke([](dsFPDLedState_t states) {
-            throw std::runtime_error("Simulated Exception");
-            return dsERR_NONE;
-        }));
-
-    status = m_LEDplugin->SetLEDState(State, success);
-    EXPECT_EQ(status, Core::ERROR_GENERAL);
+    EXPECT_EQ(Core::ERROR_GENERAL, led->SetLEDState(ILEDControl::LEDSTATE_STANDBY, success));
     EXPECT_FALSE(success);
+    EXPECT_EQ("ACTIVE", AidlMock::Snapshot().currentState);
+}
+
+TEST_F(LEDControl_L2test, InitializationFailuresLeaveInterfaceUnavailable)
+{
+    for (unsigned failure = 0; failure < 6; ++failure) {
+        SCOPED_TRACE(failure);
+        Stop();
+        AidlMock::State mock;
+        switch (failure) {
+        case 0: mock.serviceAvailable = false; break;
+        case 1: mock.managerAvailable = false; break;
+        case 2: mock.idsOk = false; break;
+        case 3: mock.ids.clear(); break;
+        case 4: mock.indicatorOk = false; break;
+        case 5: mock.indicatorAvailable = false; break;
+        }
+        Start(mock);
+        ASSERT_FALSE(HasFatalFailure());
+        ILEDControl::LEDState result {};
+        EXPECT_EQ(Core::ERROR_NOT_SUPPORTED, led->GetLEDState(result));
+        bool success = false;
+        RPC::IStringIterator* iterator = nullptr;
+        EXPECT_EQ(Core::ERROR_NOT_SUPPORTED, led->GetSupportedLEDStates(iterator, success));
+        EXPECT_FALSE(success);
+        EXPECT_EQ(nullptr, iterator);
+        if (iterator) iterator->Release();
+        success = true;
+        EXPECT_EQ(Core::ERROR_NOT_SUPPORTED, led->SetLEDState(ILEDControl::LEDSTATE_ACTIVE, success));
+        EXPECT_FALSE(success);
+        EXPECT_EQ(0u, AidlMock::Snapshot().getCalls);
+        EXPECT_EQ(0u, AidlMock::Snapshot().setCalls);
+        EXPECT_EQ(0u, AidlMock::Snapshot().capabilitiesCalls);
+    }
 }
