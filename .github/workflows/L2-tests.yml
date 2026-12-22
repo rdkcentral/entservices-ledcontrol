@@ -103,7 +103,7 @@ jobs:
         with:
           repository: rdkcentral/entservices-testframework
           path: entservices-testframework
-          ref: 2.0.0
+          ref: 2.1.10
 
       - name: Checkout googletest
         if: steps.cache.outputs.cache-hit != 'true'
@@ -438,15 +438,6 @@ jobs:
           cmake --build build/entservices-ledcontrol -j8
           &&
           cmake --install build/entservices-ledcontrol
-      - name: Add helpers module to L2 test mocks
-        run: |
-          sed -i '\|#include "L2TestsMock.h"|i\
-          #pragma GCC diagnostic push\
-          #pragma GCC diagnostic ignored "-Wshadow"\
-          #pragma GCC diagnostic ignored "-Wundef"\
-          #include <Module.h>\
-          #pragma GCC diagnostic pop' \
-            "$GITHUB_WORKSPACE/entservices-testframework/Tests/L2Tests/L2TestsPlugin/L2TestsMock.cpp"
 
       - name: Build entservices-testframework
         run: >
