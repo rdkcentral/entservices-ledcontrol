@@ -122,9 +122,15 @@ namespace WPEFramework
             };
 
             constexpr AidlAliasEntry kAidlAliasMap[] = {
-                { "IP_ACQUIRED", LEDControlState::LEDSTATE_ACTIVE },
-                { "OFF",         LEDControlState::LEDSTATE_STANDBY },
-                { "DEEP_SLEEP",  LEDControlState::LEDSTATE_STANDBY },  
+                { "NONE",            LEDControlState::LEDSTATE_NONE },
+                { "BOOT",            LEDControlState::LEDSTATE_NONE },
+                { "IP_ACQUIRED",     LEDControlState::LEDSTATE_ACTIVE },
+                { "OFF",             LEDControlState::LEDSTATE_STANDBY },
+                { "DEEP_SLEEP",      LEDControlState::LEDSTATE_STANDBY },
+                { "NO_IP",           LEDControlState::LEDSTATE_NONE },
+                { "WIFI_ERROR",      LEDControlState::LEDSTATE_NONE },
+                { "WPS_SES_OVERLAP", LEDControlState::LEDSTATE_NONE },
+                { "PSU_FAILURE",     LEDControlState::LEDSTATE_NONE },  
             };
                 
             const LEDStateMapEntry* findByLEDState(const LEDControlState state)
