@@ -58,20 +58,10 @@ set_target_properties(${PLUGIN_IMPLEMENTATION} PROPERTIES
         CXX_STANDARD 17
         CXX_STANDARD_REQUIRED YES)
 
-if (RDK_SERVICE_L2_TEST)
-   find_library(TESTMOCKLIB_LIBRARIES NAMES TestMocklib)
-   if (TESTMOCKLIB_LIBRARIES)
-       message ("linking mock libraries ${TESTMOCKLIB_LIBRARIES} library")
-       target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${TESTMOCKLIB_LIBRARIES})
-   else (TESTMOCKLIB_LIBRARIES)
-       message ("Require ${TESTMOCKLIB_LIBRARIES} library")
-   endif (TESTMOCKLIB_LIBRARIES)
-endif (RDK_SERVICES_L2_TEST)
-
 target_compile_definitions(${PLUGIN_IMPLEMENTATION} PRIVATE MODULE_NAME=Plugin_${PLUGIN_NAME})
 
 if(RDK_SERVICES_L1_TEST OR RDK_SERVICE_L2_TEST)
-    message(STATUS "Using AIDL stub headers without linking libbinder/libutils for test builds")
+    target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE LEDControlAidlMock)
 else()
     find_package(Binder QUIET)
     if (Binder_FOUND)
@@ -82,6 +72,7 @@ else()
     endif()
 endif()
 
+if(NOT RDK_SERVICES_L1_TEST AND NOT RDK_SERVICE_L2_TEST)
 set(AIDL_INDICATOR_VERSION "0.2.0.0" CACHE STRING
     "Version of the AIDL Indicator SDK headers to use")
 
@@ -135,6 +126,7 @@ if (AIDL_INDICATOR_INCLUDE_DIR)
     endif()
 else()
     message(FATAL_ERROR "Could not find AIDL Indicator headers - AIDL backend may fail to build")
+endif()
 endif()
 
 target_link_libraries(${PLUGIN_IMPLEMENTATION} PRIVATE ${NAMESPACE}::${NAMESPACE}Helpers)

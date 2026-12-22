@@ -102,7 +102,7 @@ ledControl->SetLEDState(newState, success);
 - **Resource Sharing**: Coordinates with other RDK services for optimal resource usage
 
 #### Hardware Abstraction
-- **DS-HAL Integration**: Works with RDK's Device Settings Hardware Abstraction Layer
+- **AIDL Indicator Integration**: Controls the RDK Indicator service over Android Binder
 - **Multi-Platform Support**: Compatible with various chipset vendors (Broadcom, Amlogic, etc.)
 - **Driver Independence**: Abstracts differences in LED controller implementations
 - **Hot-Swap Support**: Handles dynamic hardware configuration changes

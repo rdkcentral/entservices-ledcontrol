@@ -39,7 +39,15 @@ string(TOLOWER ${NAMESPACE} STORAGE_DIRECTORY)
 # for writing pc and config files
 include(CmakeHelperFunctions)
 
+if(RDK_SERVICES_L1_TEST OR RDK_SERVICE_L2_TEST)
+    add_subdirectory(Tests/aidl)
+endif()
+
 if(RDK_SERVICE_L2_TEST)
+    if(L2_TEST_OOP_RPC)
+        message(FATAL_ERROR "LEDControl AIDL L2 mocks require in-process tests")
+    endif()
+    set(PLUGIN_LEDCONTROL_MODE "Off")
     add_subdirectory(Tests/L2Tests)
 endif()
 
